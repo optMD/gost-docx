@@ -7,6 +7,7 @@ import unittest
 from scripts.source_registry import (
     RegistryValidationError,
     UnsupportedSchemaError,
+    fingerprint_text,
     validate_registry,
 )
 
@@ -34,6 +35,7 @@ def valid_registry():
             "id": "claim-1",
             "paragraph_id": "paragraph-1",
             "text": claim_text,
+            "paragraph_sha256": sha256(claim_text.encode("utf-8")).hexdigest(),
         }],
         "evidence": [{
             "id": "evidence-1",
@@ -52,6 +54,7 @@ def valid_registry():
             "version_id": "ver-1",
             "evidence_id": "evidence-1",
             "claim_sha256": sha256(claim_text.encode("utf-8")).hexdigest(),
+            "paragraph_sha256": sha256(claim_text.encode("utf-8")).hexdigest(),
             "evidence_sha256": sha256(excerpt.encode("utf-8")).hexdigest(),
             "status": "confirmed",
             "rationale": "The excerpt directly states the change.",
@@ -63,6 +66,10 @@ def valid_registry():
 
 
 class SourceRegistrySchemaTests(unittest.TestCase):
+    def test_text_fingerprint_uses_unicode_nfc(self):
+        self.assertEqual(fingerprint_text("e\u0301"), fingerprint_text("\u00e9"))
+        self.assertNotEqual(fingerprint_text("word"), fingerprint_text("word "))
+
     def test_valid_linked_registry(self):
         self.assertIsNone(validate_registry(valid_registry()))
 
@@ -129,6 +136,18 @@ class SourceRegistrySchemaTests(unittest.TestCase):
     def test_changed_excerpt_cannot_keep_old_fingerprint(self):
         registry = valid_registry()
         registry["evidence"][0]["excerpt"] = "Different evidence."
+        with self.assertRaises(RegistryValidationError):
+            validate_registry(registry)
+
+    def test_evidence_requires_revisitable_location(self):
+        registry = valid_registry()
+        registry["evidence"][0]["locator"] = {"section": "Results"}
+        with self.assertRaises(RegistryValidationError):
+            validate_registry(registry)
+
+    def test_invalid_utc_date_is_rejected(self):
+        registry = valid_registry()
+        registry["sources"][0]["versions"][0]["retrieved_at"] = "2026-99-99T99:99Z"
         with self.assertRaises(RegistryValidationError):
             validate_registry(registry)
 

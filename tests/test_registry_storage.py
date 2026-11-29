@@ -93,6 +93,11 @@ class RegistryStorageTests(unittest.TestCase):
                 source_registry.validate_registry(newer)
             with self.assertRaises(source_registry.UnsupportedSchemaError):
                 source_registry.load_registry(path)
+            inspected = source_registry.load_registry(path, read_only=True)
+            self.assertTrue(inspected.read_only)
+            self.assertEqual(inspected.data, newer)
+            with self.assertRaises(source_registry.UnsupportedSchemaError):
+                source_registry.save_registry(path, empty_registry(), expected=inspected)
             with self.assertRaises(source_registry.RegistryError):
                 source_registry.save_registry(path, empty_registry(), expected=expected)
 

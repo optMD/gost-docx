@@ -10,8 +10,10 @@ import hashlib
 import json
 import os
 import tempfile
+import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +48,14 @@ class RegistrySnapshot:
     data: dict[str, Any]
     revision: int
     fingerprint: str
+    read_only: bool = False
+
+
+def fingerprint_text(value: str) -> str:
+    """SHA-256 of Unicode NFC text, used for claims and paragraphs."""
+    if not isinstance(value, str):
+        raise RegistryValidationError("fingerprinted text must be a string")
+    return hashlib.sha256(unicodedata.normalize("NFC", value).encode("utf-8")).hexdigest()
 
 
 def _object(value: Any, where: str) -> dict[str, Any]:
@@ -68,10 +78,14 @@ def _sha256(value: Any, where: str) -> str:
 
 
 def _timestamp(value: Any, where: str) -> str:
-    # The registry stores UTC timestamps. Parsing their calendar validity is
-    # deliberately left to the importer that produces the record.
     value = _text(value, where)
     if not value.endswith("Z") or "T" not in value:
+        raise RegistryValidationError(f"{where} must be a UTC timestamp")
+    try:
+        parsed = datetime.fromisoformat(value[:-1] + "+00:00")
+    except ValueError as error:
+        raise RegistryValidationError(f"{where} must be a valid UTC timestamp") from error
+    if parsed.tzinfo != timezone.utc:
         raise RegistryValidationError(f"{where} must be a UTC timestamp")
     return value
 
@@ -137,6 +151,7 @@ def validate_registry(data: Any) -> None:
     for claim in claims:
         _text(claim.get("paragraph_id"), f"claim {claim['id']}.paragraph_id")
         _text(claim.get("text"), f"claim {claim['id']}.text")
+        _sha256(claim.get("paragraph_sha256"), f"claim {claim['id']}.paragraph_sha256")
 
     for item in evidence:
         source_id = _text(item.get("source_id"), f"evidence {item['id']}.source_id")
@@ -150,6 +165,9 @@ def validate_registry(data: Any) -> None:
             raise RegistryValidationError(f"evidence {item['id']}.locator must be an object")
         if not item["locator"]:
             raise RegistryValidationError(f"evidence {item['id']}.locator must identify a location")
+        if not any(isinstance(item["locator"].get(key), str) and
+                   item["locator"][key].strip() for key in ("url", "path")):
+            raise RegistryValidationError(f"evidence {item['id']}.locator needs url or path")
         excerpt = item.get("excerpt")
         snapshot_path = item.get("snapshot_path")
         if excerpt is None and snapshot_path is None:
@@ -173,6 +191,7 @@ def validate_registry(data: Any) -> None:
         if decision.get("status") not in DECISION_STATUSES:
             raise RegistryValidationError(f"decision {decision['id']}.status is invalid")
         _sha256(decision.get("claim_sha256"), f"decision {decision['id']}.claim_sha256")
+        _sha256(decision.get("paragraph_sha256"), f"decision {decision['id']}.paragraph_sha256")
         _sha256(decision.get("evidence_sha256"), f"decision {decision['id']}.evidence_sha256")
         _text(decision.get("rationale"), f"decision {decision['id']}.rationale")
         _text(decision.get("provenance"), f"decision {decision['id']}.provenance")
@@ -181,7 +200,7 @@ def validate_registry(data: Any) -> None:
             raise RegistryValidationError(f"decision {decision['id']}.identity_status is invalid")
 
 
-def _read(path: Path) -> tuple[dict[str, Any], str]:
+def _read(path: Path, read_only: bool = False) -> tuple[dict[str, Any], str]:
     try:
         raw = path.read_bytes()
     except OSError as error:
@@ -201,14 +220,20 @@ def _read(path: Path) -> tuple[dict[str, Any], str]:
         data = json.loads(raw, object_pairs_hook=unique_pairs, parse_constant=reject_constant)
     except (ValueError, UnicodeError) as error:
         raise RegistryValidationError(f"registry {path} is not valid JSON: {error}") from error
+    if read_only and isinstance(data, dict) and type(data.get("schema_version")) is int and data["schema_version"] > SCHEMA_VERSION:
+        return data, hashlib.sha256(raw).hexdigest()
     validate_registry(data)
     return data, hashlib.sha256(raw).hexdigest()
 
 
-def load_registry(path: str | Path) -> RegistrySnapshot:
-    """Read a registry without modifying it."""
-    data, fingerprint = _read(Path(path))
-    return RegistrySnapshot(data, data["revision"], fingerprint)
+def load_registry(path: str | Path, *, read_only: bool = False) -> RegistrySnapshot:
+    """Read a registry; read_only also permits inspecting a newer schema."""
+    data, fingerprint = _read(Path(path), read_only=read_only)
+    newer = data["schema_version"] > SCHEMA_VERSION
+    revision = data.get("revision")
+    if newer and (type(revision) is not int or revision < 0):
+        revision = 0
+    return RegistrySnapshot(data, revision, fingerprint, read_only=newer)
 
 
 @contextmanager
@@ -254,6 +279,8 @@ def save_registry(
     revision by one and never mutates the caller's dictionary.
     """
     path = Path(path)
+    if expected is not None and expected.read_only:
+        raise UnsupportedSchemaError("a newer registry can only be inspected")
     with _write_lock(path):
         return _save_locked(path, data, expected)
 
