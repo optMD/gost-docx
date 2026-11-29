@@ -127,10 +127,12 @@ def main() -> int:
     build.add_argument("task", help="Input task JSON")
     build.add_argument("output", help="Output DOCX path")
     build.add_argument("--strict", action="store_true", help="Reject unknown task fields before writing DOCX")
+    build.add_argument("--sources", help="Local sources.json registry for claim and citation validation")
     validate = subparsers.add_parser("validate", help="Check a task JSON file")
     validate.add_argument("task", help="Path to the task JSON")
     validate.add_argument("--json", action="store_true", help="Emit a structured validation report")
     validate.add_argument("--strict", action="store_true", help="Reject unknown fields, including nested fields")
+    validate.add_argument("--sources", help="Local sources.json registry for claim and citation validation")
     doctor_parser = subparsers.add_parser("doctor", help="Check the local runtime environment")
     doctor_parser.add_argument("--json", action="store_true", help="Emit a structured dependency report")
 
@@ -153,8 +155,10 @@ def main() -> int:
             print(json.dumps({"schema_version": 1, "ok": False, "errors": [{"message": NODE_HINT}]}))
             return 1
         return run_node("task_spec.js", [parsed.task, *(["--json"] if parsed.json else []),
-                                        *(["--strict"] if parsed.strict else [])])
-    return run_node("build_gost.js", [parsed.task, parsed.output, *(["--strict"] if parsed.strict else [])])
+                                        *(["--strict"] if parsed.strict else []),
+                                        *(["--sources", parsed.sources] if parsed.sources else [])])
+    return run_node("build_gost.js", [parsed.task, parsed.output, *(["--strict"] if parsed.strict else []),
+                                      *(["--sources", parsed.sources] if parsed.sources else [])])
 
 
 if __name__ == "__main__":

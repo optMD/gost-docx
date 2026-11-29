@@ -66,7 +66,7 @@ function sectionHeading(text, { pageBreakBefore = false } = {}) {
 }
 
 function addParagraphs(children, values) {
-  (Array.isArray(values) ? values : []).forEach((value) => children.push(body(value)));
+  (Array.isArray(values) ? values : []).forEach((value) => children.push(body(typeof value === "string" ? value : value.text)));
 }
 
 function addAbstract(children, spec) {
@@ -154,7 +154,9 @@ async function main() {
     console.error("Usage: node build_gost.js assignment.json output.docx [--strict]");
     process.exit(2);
   }
-  const spec = loadSpec(specPath, process.argv.slice(4).includes("--strict"));
+  const sourcesIndex = process.argv.indexOf("--sources");
+  const registryPath = sourcesIndex >= 0 ? process.argv[sourcesIndex + 1] : null;
+  const spec = loadSpec(specPath, process.argv.slice(4).includes("--strict"), registryPath);
   if (fs.existsSync(outPath)) {
     const input = fs.statSync(specPath);
     const output = fs.statSync(outPath);
