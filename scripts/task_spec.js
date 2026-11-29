@@ -31,12 +31,44 @@ function validateList(value, path, validateItem = requireText) {
   value.forEach((item, index) => validateItem(item, `${path}[${index}]`));
 }
 
+function validateParagraph(value, path) {
+  if (typeof value === "string") return;
+  requireObject(value, path);
+  if (!Object.hasOwn(value, "id") && !Object.hasOwn(value, "text") && !Object.hasOwn(value, "claims") && !Object.hasOwn(value, "citations")) {
+    throw new Error(`${path}: expected a string`);
+  }
+  requireText(value.id, `${path}.id`);
+  requireText(value.text, `${path}.text`);
+  validateList(value.claims, `${path}.claims`, (claim, claimPath) => {
+    requireObject(claim, claimPath);
+    requireText(claim.id, `${claimPath}.id`);
+    requireText(claim.text, `${claimPath}.text`);
+    if (!Array.isArray(claim.span) || claim.span.length !== 2 || !claim.span.every(Number.isInteger)) {
+      throw new Error(`${claimPath}.span: expected [start, end] integer offsets`);
+    }
+    validateList(claim.citations, `${claimPath}.citations`, (citation, citationPath) => {
+      requireObject(citation, citationPath);
+      requireText(citation.id, `${citationPath}.id`);
+      requireText(citation.claim_id, `${citationPath}.claim_id`);
+      requireText(citation.evidence_id, `${citationPath}.evidence_id`);
+      if (!Number.isInteger(citation.after)) throw new Error(`${citationPath}.after: expected an integer`);
+    });
+  });
+  validateList(value.citations, `${path}.citations`, (citation, citationPath) => {
+    requireObject(citation, citationPath);
+    requireText(citation.id, `${citationPath}.id`);
+    requireText(citation.claim_id, `${citationPath}.claim_id`);
+    requireText(citation.evidence_id, `${citationPath}.evidence_id`);
+    if (!Number.isInteger(citation.after)) throw new Error(`${citationPath}.after: expected an integer`);
+  });
+}
+
 function validateSection(section, path) {
   requireObject(section, path);
   if (typeof section.heading !== "string" || !section.heading.trim()) {
     throw new Error(`${path}.heading: expected a non-empty string`);
   }
-  validateList(section.paragraphs, `${path}.paragraphs`);
+  validateList(section.paragraphs, `${path}.paragraphs`, validateParagraph);
 }
 
 function validateSpec(spec) {
@@ -57,8 +89,8 @@ function validateSpec(spec) {
       validateList(spec.abstract[field], `abstract.${field}`);
     }
   }
-  validateList(spec.introduction, "introduction");
-  validateList(spec.conclusion, "conclusion");
+  validateList(spec.introduction, "introduction", validateParagraph);
+  validateList(spec.conclusion, "conclusion", validateParagraph);
   validateList(spec.chapters, "chapters", (chapter, path) => {
     validateSection(chapter, path);
     validateList(chapter.subsections, `${path}.subsections`, validateSection);
@@ -74,7 +106,7 @@ function validateSpec(spec) {
     requireObject(appendix, path);
     if (appendix.letter !== undefined) requireText(appendix.letter, `${path}.letter`);
     if (appendix.heading !== undefined) requireText(appendix.heading, `${path}.heading`);
-    validateList(appendix.paragraphs, `${path}.paragraphs`);
+    validateList(appendix.paragraphs, `${path}.paragraphs`, validateParagraph);
   });
 }
 
@@ -95,9 +127,25 @@ function checkKnownFields(spec) {
     if (typeof source !== "string") check(source, ["text"], `sources[${i}]`);
   });
   (spec.appendices || []).forEach((item, i) => check(item, ["letter", "heading", "paragraphs"], `appendices[${i}]`));
+  const checkParagraph = (paragraph, path) => {
+    if (typeof paragraph === "string") return;
+  check(paragraph, ["id", "text", "claims", "citations"], path);
+    (paragraph.claims || []).forEach((claim, i) => {
+      check(claim, ["id", "text", "span", "citations"], `${path}.claims[${i}]`);
+      (claim.citations || []).forEach((citation, j) => check(citation, ["id", "claim_id", "evidence_id", "after"], `${path}.claims[${i}].citations[${j}]`));
+    });
+    (paragraph.citations || []).forEach((citation, i) => check(citation, ["id", "claim_id", "evidence_id", "after"], `${path}.citations[${i}]`));
+  };
+  (spec.introduction || []).forEach((paragraph, i) => checkParagraph(paragraph, `introduction[${i}]`));
+  (spec.conclusion || []).forEach((paragraph, i) => checkParagraph(paragraph, `conclusion[${i}]`));
+  (spec.chapters || []).forEach((chapter, i) => {
+    (chapter.paragraphs || []).forEach((paragraph, j) => checkParagraph(paragraph, `chapters[${i}].paragraphs[${j}]`));
+    (chapter.subsections || []).forEach((section, j) => (section.paragraphs || []).forEach((paragraph, k) => checkParagraph(paragraph, `chapters[${i}].subsections[${j}].paragraphs[${k}]`)));
+  });
+  (spec.appendices || []).forEach((item, i) => (item.paragraphs || []).forEach((paragraph, j) => checkParagraph(paragraph, `appendices[${i}].paragraphs[${j}]`)));
 }
 
-function loadSpec(specPath, strict = false) {
+function loadSpec(specPath, strict = false, registryPath = null) {
   const contents = fs.readFileSync(specPath, "utf8");
   let spec;
   try {
@@ -106,8 +154,23 @@ function loadSpec(specPath, strict = false) {
     throw new Error(`Invalid JSON in ${specPath}: ${error.message}`);
   }
   validateSpec(spec);
+  if (!registryPath && containsCitations(spec)) {
+    throw new Error("task contains citations; pass --sources sources.json");
+  }
+  if (registryPath) require("./source_links").validateTaskRegistry(spec, registryPath);
   if (strict) checkKnownFields(spec);
   return spec;
+}
+
+function containsCitations(spec) {
+  const paragraphs = [];
+  paragraphs.push(...(spec.introduction || []), ...(spec.conclusion || []));
+  (spec.chapters || []).forEach((chapter) => {
+    paragraphs.push(...(chapter.paragraphs || []));
+    (chapter.subsections || []).forEach((section) => paragraphs.push(...(section.paragraphs || [])));
+  });
+  (spec.appendices || []).forEach((appendix) => paragraphs.push(...(appendix.paragraphs || [])));
+  return paragraphs.some((paragraph) => paragraph && typeof paragraph === "object" && Array.isArray(paragraph.citations) && paragraph.citations.length > 0);
 }
 
 module.exports = { loadSpec, PROFILES };
@@ -115,7 +178,8 @@ module.exports = { loadSpec, PROFILES };
 if (require.main === module) {
   const jsonOutput = process.argv.includes("--json");
   try {
-    loadSpec(process.argv[2], process.argv.includes("--strict"));
+    const sourcesIndex = process.argv.indexOf("--sources");
+    loadSpec(process.argv[2], process.argv.includes("--strict"), sourcesIndex >= 0 ? process.argv[sourcesIndex + 1] : null);
     console.log(jsonOutput ? JSON.stringify({ schema_version: 1, ok: true, errors: [] }) : "Valid task JSON");
   } catch (error) {
     if (jsonOutput) {
