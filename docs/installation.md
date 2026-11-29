@@ -126,6 +126,15 @@ npm ci --prefix "$SKILL_DIR/scripts"
 .venv/bin/python scripts/gost_docx.py audit formatted.docx --json --out audit.json
 ```
 
+Для задания с объектными абзацами, тезисами и цитатами передайте локальный реестр:
+
+```bash
+python3 scripts/gost_docx.py validate task.json --sources sources.json --strict --json
+python3 scripts/gost_docx.py build task.json output.docx --sources sources.json --strict
+```
+
+Эти команды читают только локальные файлы и не выполняют сетевой поиск. Без `--sources` цитаты задания отклоняются, чтобы сборка не создала документ с неподтверждёнными связями.
+
 `validate` проверяет структуру задания без создания DOCX. Для этой команды
 достаточно Python и Node.js. Код `0` означает, что проверка прошла, код `1`
 сопровождается сообщением об ошибке.
